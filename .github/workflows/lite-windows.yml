@@ -21,12 +21,14 @@ jobs:
         with:
           python-version: "3.13"
       - name: Install packages
+        shell: bash
         run: |
           pip install -e packages/decepticon-core
           pip install -e packages/decepticon
           pip install -e packages/decepticon-sdk
           pip install pytest pytest-asyncio pytest-timeout
       - name: Run unit tests on Windows
+        shell: bash
         run: >
           pytest packages/decepticon-core/tests packages/decepticon/tests packages/decepticon-sdk/tests
           -m "not live and not integration and not slow"
@@ -49,13 +51,18 @@ jobs:
         with:
           python-version: "3.13"
       - name: Install packages + lite provider
+        shell: bash
         run: |
           pip install -e packages/decepticon-core
           pip install -e packages/decepticon
           pip install -e packages/decepticon-sdk
           pip install -e lite/decepticon_lite
           pip install pytest pytest-asyncio
+      - name: Verify lite import
+        shell: bash
+        run: python -c "import decepticon_lite; print('lite import OK', decepticon_lite.__version__)"
       - name: Lite smoke tests (provider, tools, LLM wiring)
+        shell: bash
         run: pytest lite/tests -v --junitxml=pytest-windows-lite.xml
       - name: Upload smoke report
         if: always()

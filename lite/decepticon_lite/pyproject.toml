@@ -6,7 +6,6 @@ build-backend = "setuptools.build_meta"
 name = "decepticon-lite"
 version = "0.1.0"
 description = "No-Docker local sandbox provider for the Decepticon harness (Windows-friendly)"
-readme = "../README.md"
 requires-python = ">=3.13"
 license = { text = "Apache-2.0" }
 dependencies = []

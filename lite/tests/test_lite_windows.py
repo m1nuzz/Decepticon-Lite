@@ -94,11 +94,38 @@ class _MockOpenAIHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         body = json.loads(self.rfile.read(length) or b"{}")
         _MockOpenAIHandler.last_body = body
+        model = body.get("model", "mock")
+
+        def chunk(delta: dict) -> dict:
+            return {
+                "id": "chatcmpl-mock",
+                "object": "chat.completion.chunk",
+                "created": 0,
+                "model": model,
+                "choices": [{"index": 0, "delta": delta, "finish_reason": None}],
+            }
+
+        if body.get("stream"):
+            # streaming request → Server-Sent Events response
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for delta in ({"role": "assistant"}, {"content": "mock-ok"}):
+                self.wfile.write(
+                    b"data: " + json.dumps(chunk(delta)).encode() + b"\n\n"
+                )
+            final = chunk({})
+            final["choices"][0]["delta"] = {}
+            final["choices"][0]["finish_reason"] = "stop"
+            self.wfile.write(b"data: " + json.dumps(final).encode() + b"\n\n")
+            self.wfile.write(b"data: [DONE]\n\n")
+            return
+
         resp = {
             "id": "chatcmpl-mock",
             "object": "chat.completion",
             "created": 0,
-            "model": body.get("model", "mock"),
+            "model": model,
             "choices": [
                 {
                     "index": 0,
