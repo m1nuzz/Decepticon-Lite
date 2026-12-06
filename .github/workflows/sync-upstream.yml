@@ -1,0 +1,30 @@
+name: Sync upstream
+
+# Keeps this fork's main branch current with BitterSecurity/Decepticon.
+# Lite additions live only under lite/ and .github/, so the merge is
+# conflict-free by construction. If a conflict ever appears, the job
+# fails visibly and the fork owner resolves it manually.
+
+on:
+  schedule:
+    - cron: "30 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Merge upstream main
+        run: |
+          git config user.name "m1nuzz"
+          git config user.email "109736024+m1nuzz@users.noreply.github.com"
+          git remote add upstream https://github.com/BitterSecurity/Decepticon.git
+          git fetch upstream main
+          git merge upstream/main --no-edit
+          git push origin main

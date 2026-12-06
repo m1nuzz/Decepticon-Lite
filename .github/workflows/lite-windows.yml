@@ -1,0 +1,65 @@
+name: Lite Windows CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "lite/**"
+      - ".github/workflows/lite-windows.yml"
+      - "packages/**"
+      - "pyproject.toml"
+  workflow_dispatch:
+
+jobs:
+  unit:
+    name: Upstream unit tests on Windows
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install packages
+        run: |
+          pip install -e packages/decepticon-core
+          pip install -e packages/decepticon
+          pip install -e packages/decepticon-sdk
+          pip install pytest pytest-asyncio pytest-timeout
+      - name: Run unit tests on Windows
+        run: >
+          pytest packages/decepticon-core/tests packages/decepticon/tests packages/decepticon-sdk/tests
+          -m "not live and not integration and not slow"
+          -q --continue-on-collection-errors
+          --junitxml=pytest-windows-unit.xml
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-windows-unit
+          path: pytest-windows-unit.xml
+
+  lite:
+    name: Lite harness smoke on Windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install packages + lite provider
+        run: |
+          pip install -e packages/decepticon-core
+          pip install -e packages/decepticon
+          pip install -e packages/decepticon-sdk
+          pip install -e lite/decepticon_lite
+          pip install pytest pytest-asyncio
+      - name: Lite smoke tests (provider, tools, LLM wiring)
+        run: pytest lite/tests -v --junitxml=pytest-windows-lite.xml
+      - name: Upload smoke report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-windows-lite
+          path: pytest-windows-lite.xml
