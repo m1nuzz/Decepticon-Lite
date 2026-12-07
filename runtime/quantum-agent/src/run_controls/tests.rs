@@ -50,7 +50,11 @@ impl ChatModel for ScriptedModel {
             if let Some(kind) = error {
                 Err(Fail::Py(kind, "model call failed".into()))
             } else {
-                Ok(messages::ai("done", None, &[]))
+                Ok(quantum_agent_harness::quantum_agent_llm::messages::ai(
+                    "done",
+                    None,
+                    &[],
+                ))
             }
         })
     }
@@ -71,10 +75,17 @@ fn graph(error: &'static str, seen: Calls) -> Graph {
             },
         ))
     });
-    graph_with_factory(error, seen, factory)
+    graph_with_factory(error, seen, factory, Vec::new())
 }
 
-fn graph_with_factory(error: &'static str, seen: Calls, factory: ModelFactory) -> Graph {
+fn graph_with_factory(
+    error: &'static str,
+    seen: Calls,
+    factory: ModelFactory,
+    defaults: Vec<String>,
+) -> Graph {
+    let mut middleware = RunControlsMiddleware::with_factory("decepticon".into(), factory);
+    middleware.default_fallbacks = defaults;
     build_agent(AgentBuild {
         model: Arc::new(ScriptedModel {
             name: "primary".into(),
@@ -86,14 +97,15 @@ fn graph_with_factory(error: &'static str, seen: Calls, factory: ModelFactory) -
         backend: Arc::new(StateBackend),
         subagents: vec![],
         tools: vec![],
-        model_info: ModelInfo::default(),
+        model_info: ModelInfo {
+            name: Some("primary".into()),
+            profile: Some(serde_json::from_value(json!({"max_input_tokens": 200_000})).unwrap()),
+            ..Default::default()
+        },
         step_budget: None,
         sandbox_notification: None,
         model_override: None,
-        run_controls: Some(Arc::new(RunControlsMiddleware::with_factory(
-            "decepticon".into(),
-            factory,
-        ))),
+        run_controls: Some(Arc::new(middleware)),
     })
     .expect("graph")
 }
@@ -116,6 +128,67 @@ async fn provider_failure_uses_session_fallback_and_effort() {
             ("backup/model".into(), Some(json!("high"))),
         ]
     );
+}
+
+#[tokio::test]
+async fn runtime_status_precedes_each_model_attempt_and_preserves_fallback_count() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let graph = Arc::new(graph("OpenAIConnectionError", seen));
+    let mut events = Vec::new();
+    invoke(
+        &graph,
+        &Saver::memory(),
+        "runtime-status",
+        Input::Value(json!({
+            "messages": [{"role": "user", "content": "continue"}],
+            "run_controls": {
+                "fallback_models": ["backup/model"],
+                "effort": "high",
+                "autocompact": 100_000
+            }
+        })),
+        &RunOpts {
+            stream: StreamCfg::new(&[StreamMode::Custom]),
+            ..Default::default()
+        },
+        &mut |event| {
+            if let Event::Custom(value) = event {
+                events.push(value.clone());
+            }
+        },
+    )
+    .await
+    .expect("fallback response");
+
+    let relevant: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event["type"].as_str(),
+                Some("runtime_status" | "model_fallback_engaged")
+            )
+        })
+        .collect();
+    assert_eq!(
+        relevant
+            .iter()
+            .map(|event| event["type"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["runtime_status", "runtime_status", "model_fallback_engaged"]
+    );
+    assert_eq!(relevant[0]["agent"], "decepticon");
+    assert_eq!(relevant[0]["model"], "primary");
+    assert_eq!(relevant[0]["effort"], "high");
+    assert_eq!(relevant[0]["autocompact"], 100_000);
+    assert_eq!(relevant[0]["context_window"], 200_000);
+    assert!(
+        relevant[0]["context_tokens"]
+            .as_i64()
+            .is_some_and(|count| count > 0)
+    );
+    assert_eq!(relevant[1]["model"], "backup/model");
+    assert_eq!(relevant[1]["context_window"], Value::Null);
+    assert_eq!(relevant[2]["attempt"], 1);
 }
 
 #[tokio::test]
@@ -185,6 +258,7 @@ async fn failed_fallback_binding_advances_to_next_candidate() {
         "OpenAITimeoutError",
         seen.clone(),
         factory,
+        Vec::new(),
     ));
     graph
         .invoke(json!({
@@ -197,4 +271,54 @@ async fn failed_fallback_binding_advances_to_next_candidate() {
         *seen.lock().expect("calls"),
         [("primary".into(), None), ("working".into(), None)]
     );
+}
+
+#[tokio::test]
+async fn default_chain_is_used_only_without_an_explicit_model() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let fallback_seen = seen.clone();
+    let factory: ModelFactory = Arc::new(move |id| {
+        Ok((
+            Arc::new(ScriptedModel {
+                name: id.into(),
+                error: None,
+                seen: fallback_seen.clone(),
+            }),
+            ModelInfo {
+                name: Some(id.into()),
+                ..Default::default()
+            },
+        ))
+    });
+    let graph = Arc::new(graph_with_factory(
+        "OpenAITimeoutError",
+        seen.clone(),
+        factory,
+        vec!["profile/backup".into()],
+    ));
+    graph
+        .invoke(json!({"messages": [{"role": "user", "content": "continue"}]}))
+        .await
+        .expect("profile fallback response");
+    assert_eq!(
+        *seen.lock().expect("calls"),
+        [("primary".into(), None), ("profile/backup".into(), None)]
+    );
+    seen.lock().expect("calls").clear();
+    let result = invoke(
+        &graph,
+        &Saver::memory(),
+        "explicit-model",
+        Input::Value(json!({
+            "messages": [{"role": "user", "content": "continue"}]
+        })),
+        &RunOpts {
+            context: Some(json!({"model_override": "explicit/selected"})),
+            ..Default::default()
+        },
+        &mut |_| {},
+    )
+    .await;
+    assert!(result.is_err());
+    assert_eq!(*seen.lock().expect("calls"), [("primary".into(), None)]);
 }
